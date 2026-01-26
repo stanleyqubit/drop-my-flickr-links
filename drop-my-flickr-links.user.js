@@ -3,7 +3,7 @@
 // @namespace   https://github.com/stanleyqubit/drop-my-flickr-links
 // @license     MIT License
 // @author      stanleyqubit
-// @compatible  firefox Tampermonkey with UserScripts API Dynamic
+// @compatible  firefox Tampermonkey
 // @compatible  chrome Violentmonkey or Tampermonkey
 // @compatible  edge Violentmonkey or Tampermonkey
 // @compatible  opera Tampermonkey
@@ -30,13 +30,6 @@
   copyright laws. Downloading a photo constitutes your agreement to use the
   photo in accordance with the license associated with it. Please check the
   individual photo's license information before use.
-
-  Note -- Firefox + Tampermonkey users: in order for the script to have full
-  access to the Flickr YUI `appContext` global variable and thus avoid having to
-  resort to workarounds which may result in incorrectly displayed links or
-  incomplete photo data, go to the Tampermonkey dashboard -> Settings, under
-  "Config mode" select "Advanced", then under "Content Script API" select
-  "UserScripts API Dynamic", then click "Save".
 
   FYI -- some authors may choose to disable photo downloads which means that
   Flickr will not make certain photo sizes (e.g. originals) available for users

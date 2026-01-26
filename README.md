@@ -13,7 +13,7 @@ Tested and compatible with:
 
 - Chrome + Violentmonkey/Tampermonkey
 - Edge + Violentmonkey/Tampermonkey
-- Firefox + Tampermonkey w/ Content Script API option set to "UserScripts API Dynamic"
+- Firefox + Tampermonkey
 - Opera + Tampermonkey
 
 <video src="https://github.com/user-attachments/assets/897120e3-eaeb-48b9-ab65-2c0ff41df402" width="600" height="620" controls></video>
