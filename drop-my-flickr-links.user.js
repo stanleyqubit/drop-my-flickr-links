@@ -19,7 +19,7 @@
 // @grant       GM_notification
 // @grant       GM_xmlhttpRequest
 // @grant       GM_registerMenuCommand
-// @version     3.0.3
+// @version     3.0.4
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=flickr.com
 // @description Creates a hoverable dropdown menu that shows links to all available sizes for Flickr photos.
 // ==/UserScript==
@@ -33,7 +33,8 @@
 
   FYI -- some authors may choose to disable photo downloads which means that
   Flickr will not make certain photo sizes (e.g. originals) available for users
-  that aren't signed in with a Flickr account.
+  that aren't signed in with a Flickr account. Flickr might also serve a smaller
+  sized image instead of the original (o) for non-Flickr members.
 */
 
 
@@ -52,7 +53,7 @@ const $new = (tagName, className='', innerHTML='') => {
   return elem;
 }
 
-const isObject = (val) =>
+const isObjectLiteral = (val) =>
   Object.prototype.toString.call(val) === '[object Object]';
 
 const sleep = (ms) =>
@@ -75,8 +76,11 @@ const getOr = (...args) => {
   }
 }
 
-const makeURL = (url) =>
-  new URL(url, url.startsWith('/') ? location.origin : undefined);
+const makeURL = (url) => {
+  try {
+    return new URL(url, url.startsWith('/') ? location.origin : undefined);
+  } catch {}
+}
 
 const getFilename = (val) =>
   val instanceof URL
@@ -138,6 +142,25 @@ const Settings = {
              does have mitigations set in place (such as automatic retries) if
              this is bound to happen, if 429 errors become too frequent and a
              nuisance for you, consider switching this option off.`,
+    },
+    PHOTO_SIZES_SORTING_ORDER: {
+      section: 'general',
+      type: 'select',
+      value: 'Descending',
+      name: 'Photo sizes sorting order',
+      desc: `Controls how photo sizes are sorted inside the dropdown menu.
+             Descending: Largest -> Smallest | Ascending: Smallest -> Largest`,
+      options: ["Descending", "Ascending"],
+    },
+
+    PHOTO_SIZES_EXCLUDE_KEYS: {
+      section: 'general',
+      type: 'text',
+      value: '',
+      name: 'Exclude photo sizes',
+      desc: `Comma-separated list of size keys to exclude from the dropdown menu.
+             From largest to smallest the keys are:
+             o, 6k, 5k, f, 4k, 3k, k, h, l, c, z, m, w, n, s, t, q, sq`,
     },
 
     /* Dropdown button appearance */
@@ -330,9 +353,11 @@ const Settings = {
       type: 'checkbox',
       value: false,
       name: 'Preview mode auto-enter',
-      desc: `Automatically enters preview mode with the largest available image
-             size when hovering images with the mouse cursor.`,
+      desc: `Automatically enters preview mode with the first (top-most) photo
+             size available in the dropdown menu when hovering images with the
+             mouse cursor.`,
     },
+
     PREVIEW_MODE_AUTOENTER_DELAY: {
       section: 'general',
       type: 'number',
@@ -369,6 +394,17 @@ const Settings = {
       name: 'Preview mode exit on mouse event',
       desc: `Exits preview mode on this mouse event.`,
       options: {'Double click': 'dblclick', 'Click': 'click', 'None': ''},
+    },
+    PREVIEW_MODE_DISPLAY_MESSAGE_CONFLICTING_ORIGINAL_RESOLUTION: {
+      section: 'general',
+      type: 'checkbox',
+      value: true,
+      name: 'Preview mode display message about conflicting original resolution',
+      desc: `Displays a message if after loading an original image in preview
+             mode, its resolution is smaller than the one advertised inside the
+             dropdown menu. This is because URLs that should point to originals
+             (o) now point to the inferior large version (l) for users that
+             aren't logged into their Flickr account.`,
     },
     PREVIEW_MODE_BACKGROUND_OPACITY: {
       section: 'appearance',
@@ -421,17 +457,18 @@ const Settings = {
       desc: `Downloads and saves the image locally (same as manually clicking
              the links in the dropdown). Can be pressed when the preview mode is
              open or when the dropdown element is shown inside the page, in
-             which case, either the largest available image size or the one
-             selected via dropdown navigation keys will be saved.`,
+             which case, either the first available image size inside the
+             dropdown menu or the one selected via dropdown navigation keys will
+             be saved.`,
     },
     PREVIEW_MODE_ENTER_KB: {
       section: 'keybindings',
       type: 'kbd',
       value: 'e',
       name: 'Preview mode enter',
-      desc: `Enters preview mode with the largest available image size if no
-             dropdown entry is selected via dropdown navigation keys, or with
-             the selected navigation entry image size.`,
+      desc: `Enters preview mode with the first image size in the dropdown menu
+             if no dropdown entry is selected via dropdown navigation keys, or
+             with the selected navigation entry image size.`,
     },
     PREVIEW_MODE_EXIT_KB: {
       section: 'keybindings',
@@ -517,6 +554,13 @@ const Settings = {
       opts[settingName] = value;
       if (settingName.endsWith('_KB') && getOr(value)) {
         opts.KEYBINDINGS[value] = settingName;
+      }
+      if (settingName === "PHOTO_SIZES_EXCLUDE_KEYS") {
+        opts.PHOTO_SIZES_EXCLUDE_KEYS_SET = new Set(
+          value.split(',')
+            .map(i => i.trim().toLowerCase())
+            .filter(i => i.length && DS_KEYS.includes(i))
+        );
       }
     }
     opts.PREVIEW_MODE_IS_VOLATILE = opts.PREVIEW_MODE_AUTOENTER
@@ -718,8 +762,8 @@ const ICONS = {
 };
 
 const DS_KEYS = [
-  "o", "8k", "7k", "6k", "5k", "4k", "3k", "k", "h",
-  "l", "c", "z", "m", "w", "n", "s", "q", "t", "sq"
+  "o", "6k", "5k", "f", "4k", "3k", "k", "h", "l",
+  "c", "z", "m", "w", "n", "s", "t", "q", "sq"
 ];
 
 const overlay = $new('div', 'dmfl-overlay');
@@ -898,6 +942,7 @@ function setStyle(o) {
   }
 
   .dmfl-dd-entry a {
+    font-weight: 400;
     color: ${o.CONTENT_A_TEXT_COLOR} !important;
     background-color: ${o.CONTENT_A_BG_COLOR};
     padding: ${o.CONTENT_A_PADDING};
@@ -910,7 +955,7 @@ function setStyle(o) {
 
   .dmfl-dd-entry .dmfl-dd-entry-pv {
     font-family: sans-serif;
-    font-weight: lighter;
+    font-weight: 400;
     color: ${o.CONTENT_DIV_TEXT_COLOR};
     background-color: ${o.CONTENT_DIV_BG_COLOR};
     padding: ${o.CONTENT_DIV_PADDING};
@@ -1460,12 +1505,15 @@ function setStyle(o) {
   }
 
   .dmfl-msg.bottom {
-    border-radius: 3px;
-    bottom: 20px;
+    border-radius: 25px;
+    bottom: 60px;
     left: 50%;
     min-width: 300px;
-    background-color: rgb(47 57 76 / 85%);
+    background-color: rgb(74, 101, 151);
     font-size: 18px;
+    text-align: center;
+    line-height: 1.2;
+    white-space: pre-line;
     padding: 10px 20px;
     transform: translateX(-50%);
   }
@@ -1532,11 +1580,15 @@ const Messages = {
     this.bottom = $new('div', 'dmfl-msg bottom');
     document.body.append(this.top, this.bottom);
   },
-  show(text, duration, location) {
+  show(text, duration = 0, location = "bottom") {
     const container = this[location];
-    container.textContent = text;
-    container.style.visibility = 'visible';
-    container.style.opacity = 1;
+    if (text) {
+      container.textContent = text;
+      container.style.visibility = 'visible';
+      container.style.opacity = 1;
+    } else if (container.style.visibility === 'hidden') {
+      return;
+    }
     clearTimeout(this.messages[container.className]);
     const messageTimeoutId = setTimeout(() => {
       container.style.opacity = 0;
@@ -1876,11 +1928,6 @@ const PreviewMode = {
       return;
     }
 
-    if (!parseInt(data.item.width) || !parseInt(data.item.height)) {
-      console.error("Image dimensions not valid.", data);
-      return;
-    }
-
     Dropdown.active?.navStop();
     if (!SettingsModal.shown && !o.PREVIEW_MODE_IS_VOLATILE) {
       Dropdown.active?.hide();
@@ -1920,12 +1967,6 @@ const PreviewMode = {
     if (o.PREVIEW_MODE_SHOW_CLOSE_BUTTON) {
       this.closeButton.onclick = () => this.clear({ reason: 'requested by user' });
       this.bg.appendChild(this.closeButton);
-    }
-
-    if (o.PREVIEW_MODE_SHOW_RESOLUTION_INFO) {
-      const el = $new('span', 'dmfl-pv-resolution-info');
-      el.textContent = data.photoInfo;
-      this.photoInfoWrapper.appendChild(el);
     }
 
     if (o.PREVIEW_MODE_SHOW_LICENSE_INFO && data.licenseInfo) {
@@ -1981,6 +2022,13 @@ const PreviewMode = {
           });
         }, 100);
       }
+      if (o.PREVIEW_MODE_SHOW_RESOLUTION_INFO) {
+        const el = $new('span', 'dmfl-pv-resolution-info');
+        el.textContent = `${this.img_w} x ${this.img_h} (${this.data.item.key})`;
+        if (this.data.extension)
+          el.textContent += ` [${this.data.extension}]`;
+        this.photoInfoWrapper.insertBefore(el, this.photoInfoWrapper.firstElementChild);
+      }
       if (o.PREVIEW_MODE_SCROLL_TO_ZOOM) {
         img.addEventListener('wheel', (e) => {
           if (e.deltaY == 0) return;
@@ -2013,6 +2061,13 @@ const PreviewMode = {
           this.isFit = false;
           e.stopPropagation();
         });
+      }
+      if (this.data.item.isNoSigOriginal
+          && o.PREVIEW_MODE_DISPLAY_MESSAGE_CONFLICTING_ORIGINAL_RESOLUTION
+          && ((parseInt(this.data.item.width) * parseInt(this.data.item.height)) > (this.img_w * this.img_h))) {
+        Messages.show("It looks like Flickr isn't serving the original image with this link." +
+                      "\nYou should probably login with an account and try again." +
+                      "\n( This message can be disabled in the settings )", 10000);
       }
     }
 
@@ -2239,6 +2294,7 @@ const PreviewMode = {
     this.container.style.display = 'none';
     this.container.innerHTML = '';
     this.photoInfoWrapper.innerHTML = '';
+    Messages.show('');
 
     removeEventListener('resize', this.onResize);
     this.canTransform = false;
@@ -2444,7 +2500,7 @@ function dl(opts) {
     if (download.aborted)
       return Promise.reject("Download aborted from the outside");
 
-    const resIsObj = isObject(res);
+    const resIsObj = isObjectLiteral(res);
 
     const downloadFailed = (/error|timeout/.test(evt))
       || (!resIsObj)
@@ -2674,14 +2730,21 @@ async function populate(dropdown) {
     return;
   }
 
+  if (o.PHOTO_SIZES_SORTING_ORDER === "Ascending")
+    info.descendingSizes.reverse();
+
   const sizes = [];
   for (const item of info.descendingSizes) {
-    let url = getOr(item.url, item.src, item.displayUrl);
-    if (!url) {
+    if (o.PHOTO_SIZES_EXCLUDE_KEYS_SET?.has(item.key))
+      continue;
+    let url, urlObj;
+    for (const k of ['url', 'src', 'displayUrl']) {
+      if (urlObj = makeURL(url = item[k])) break;
+    }
+    if (!urlObj) {
       console.debug("Invalid descendingSizes item:", item);
       continue;
     }
-    const urlObj = makeURL(url);
     url = urlObj.href; // Save original href before we modify urlObj
     const filename = getFilename(urlObj);
     const extension = filename.includes('.') ? filename.split('.').pop() : null;
@@ -2690,13 +2753,19 @@ async function populate(dropdown) {
     const entry = $new('div', 'dmfl-dd-entry');
     const anchor = $new('a', 'dmfl-dd-entry-anchor');
     anchor.setAttribute('href', o.PREPEND_AUTHOR_ID ? url : url_d);
-    anchor.textContent = `${item.width} x ${item.height} (${item.key})`;
+    anchor.textContent = ((item.width && item.height) ? `${item.width} x ${item.height}` : 'Unknown dimensions') + ` (${item.key})`;
     if (item.key == '?' && info.message) {
       anchor.setAttribute('title', `All sizes not available ${info.message}`);
     }
     if (extension && extension !== 'jpg') {
       // Show filename extension if other than jpg
       anchor.textContent += ` [${extension}]`;
+    }
+    if (item.key === "o" && !urlObj.searchParams.get('s')) {
+      item.isNoSigOriginal = true;
+      anchor.textContent += ' [?]';
+      anchor.setAttribute('title', "Flickr might serve an image with inferior resolution " +
+                          "instead of the original if you are not logged in.");
     }
     const name = o.PREPEND_AUTHOR_ID && author ? `${author}_-_${filename}` : filename;
     anchor.addEventListener('click', (event) => {
@@ -2709,9 +2778,8 @@ async function populate(dropdown) {
     const previewButton = $new('div', 'dmfl-dd-entry-pv');
     previewButton.textContent = '\u00a0\u229e\u00a0';
     const itemInfo = {
-      item, url, url_d, name,
+      item, urlObj, url, url_d, name, extension,
       licenseInfo: info.licenseInfo,
-      photoInfo: anchor.textContent,
     };
     previewButton.onclick = () => PreviewMode.enter(itemInfo);
     sizes.push(itemInfo);
