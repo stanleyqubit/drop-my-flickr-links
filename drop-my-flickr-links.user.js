@@ -16,10 +16,11 @@
 // @grant       GM_addStyle
 // @grant       GM_download
 // @grant       GM_openInTab
+// @grant       GM_setClipboard
 // @grant       GM_notification
 // @grant       GM_xmlhttpRequest
 // @grant       GM_registerMenuCommand
-// @version     3.0.4
+// @version     3.1
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=flickr.com
 // @description Creates a hoverable dropdown menu that shows links to all available sizes for Flickr photos.
 // ==/UserScript==
@@ -109,6 +110,19 @@ const isValidImageURL = (url) =>
 
 const isValidHref = (href) =>
   /flickr\.com\/(photos(?!\/tags\/)\/[-\w@]+\/[0-9]+|gp\/[-\w@]+\/[\w]+)(?!.*\/sizes\/)/.test(href);
+
+const flickrShortId = (id) => {
+    const alphabet = '123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ';
+    let n = BigInt(id);
+    let result = '';
+
+    while (n > 0n) {
+        result = alphabet[Number(n % 58n)] + result;
+        n /= 58n;
+    }
+
+    return result || '1';
+}
 
 
 const Settings = {
@@ -348,6 +362,13 @@ const Settings = {
       name: 'Preview mode show license information',
       desc: `Shows a hyperlink to the photo's license when in preview mode.`,
     },
+    PREVIEW_MODE_SHOW_AUTHOR_INFO: {
+      section: 'appearance',
+      type: 'checkbox',
+      value: true,
+      name: 'Preview mode show author information',
+      desc: `Shows a hyperlink to the photo author's page when in preview mode.`,
+    },
     PREVIEW_MODE_AUTOENTER: {
       section: 'general',
       type: 'checkbox',
@@ -394,6 +415,21 @@ const Settings = {
       name: 'Preview mode exit on mouse event',
       desc: `Exits preview mode on this mouse event.`,
       options: {'Double click': 'dblclick', 'Click': 'click', 'None': ''},
+    },
+    PREVIEW_MODE_ENABLE_SHARE_BUTTON: {
+      section: 'general',
+      type: 'select',
+      value: 1,
+      name: 'Preview mode enable share button',
+      desc: `Adds a clickable "Share" button when in preview mode, which gives
+             you access to Embed/BBCode/Markdown code snippets as well as a
+             short URL that points to the photo's main page. By default, this
+             feature respects the "canShare" attribute, or the author's privacy
+             setting regarding media sharing, which means that this button will
+             be grayed out and clicking on it will have no effect if such an
+             attribute is detected. If you would like to circumvent this, you
+             may select "Any photo".`,
+      options: {'Disable': 0, 'Only if author allows': 1, 'Any photo': 2},
     },
     PREVIEW_MODE_DISPLAY_MESSAGE_CONFLICTING_ORIGINAL_RESOLUTION: {
       section: 'general',
@@ -1228,8 +1264,24 @@ function setStyle(o) {
     border-radius: 5px;
   }
 
+  .dmfl-pv-share-button {
+    background-color: #2a4e68b2;
+  }
+
+  .dmfl-pv-share-button:hover {
+    background-color: #90cd22b2;
+  }
+
+  .dmfl-pv-share-button.disabled:hover {
+    background-color: #32322fb2;
+  }
+
   .dmfl-pv-license-info {
     background-color: #2f4f4fa8;
+  }
+
+  .dmfl-pv-author-info {
+    background-color: #59486c8a;
   }
 
   .dmfl-pv-resolution-info {
@@ -1567,6 +1619,178 @@ function setStyle(o) {
     height: 24px;
     fill: ${o.BUTTON_TEXT_COLOR};
   }
+
+  /*
+   ===========================
+   === Photo sharing modal ===
+   ===========================
+  */
+
+  .dmfl-psm {
+    width: min(540px, calc(100vw - 32px));
+    height: 370px;
+    max-height: calc(100vh - 40px);
+    margin: auto;
+    padding: 24px;
+    border: 1px solid #333;
+    border-radius: 10px;
+    color: #9aaed2;
+    background: rgba(24, 25, 26, 0.92);
+    box-shadow: 0 15px 50px #0008;
+    font: 14px Arial, sans-serif;
+  }
+
+  .dmfl-psm::backdrop {
+    background: rgba(33, 30, 30, 0.45);
+    backdrop-filter: blur(2px);
+  }
+
+  .dmfl-psm[open] {
+    animation: dmfl-psm-open-anim 0.6s cubic-bezier(.16, 1, .3, 1);
+  }
+
+  @keyframes dmfl-psm-open-anim {
+    from { transform: scale(0); opacity: 0; }
+    to   { transform: scale(1); opacity: 1; }
+  }
+
+  .dmfl-psm .dmfl-psm-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 22px;
+  }
+
+  .dmfl-psm h3 {
+    margin: 0;
+    font-size: 20px;
+  }
+
+  .dmfl-psm button {
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .dmfl-psm .dmfl-psm-close {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #aaa;
+    font-size: 28px;
+  }
+
+  .dmfl-psm .dmfl-psm-close:hover {
+    color: white;
+  }
+
+  .dmfl-psm .dmfl-psm-close:focus {
+      outline: none;
+      box-shadow: none;
+  }
+
+  .dmfl-psm .dmfl-psm-tabs {
+    display: flex;
+    gap: 24px;
+    border-bottom: 1px solid #383838;
+  }
+
+  .dmfl-psm .dmfl-psm-tab {
+    position: relative;
+    padding: 10px 0 12px;
+    border: 0;
+    background: none;
+    color: #999;
+    font-size: 14px;
+  }
+
+  .dmfl-psm .dmfl-psm-tab:hover {
+    color: #ddd;
+  }
+
+  .dmfl-psm .dmfl-psm-tab.active {
+    color: white;
+  }
+
+  .dmfl-psm .dmfl-psm-tab.active::after {
+    position: absolute;
+    right: 0;
+    bottom: -1px;
+    left: 0;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+    background: #3185ee;
+    content: "";
+  }
+
+  .dmfl-psm .dmfl-psm-size {
+    display: block;
+    width: 100%;
+    margin-top: 18px;
+    padding: 9px 12px;
+    border: 1px solid #404040;
+    border-radius: 6px;
+    background: #222;
+    color: #ddd;
+    font: 13px Arial, sans-serif;
+    cursor: pointer;
+  }
+
+  .dmfl-psm .dmfl-psm-size[hidden] {
+    display: none;
+  }
+
+  .dmfl-psm .dmfl-psm-code {
+    display: block;
+    width: 100%;
+    min-height: 100px;
+    margin-top: 20px;
+    padding: 14px;
+    box-sizing: border-box;
+    resize: vertical;
+    border: 1px solid #404040;
+    border-radius: 6px;
+    outline: none;
+    background: #000a;
+    color: #ddd;
+    font: 13px/1.6 Consolas, monospace;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .dmfl-psm .dmfl-psm-code:hover {
+    border-color: #666;
+  }
+
+  .dmfl-psm .dmfl-psm-code:focus {
+    border-color: #3185ee;
+  }
+
+  .dmfl-psm .dmfl-psm-code::selection {
+    background: #123b70;
+    color: #fff;
+  }
+
+  .dmfl-psm .dmfl-psm-hint {
+    margin: 9px 0;
+    color: #888;
+    font-size: 12px;
+  }
+
+  .dmfl-psm .dmfl-psm-status {
+    min-height: 18px;
+    color: #69b68a;
+    font-size: 13px;
+  }
+
+  /* Respect the operating system's reduced-motion preference */
+  @media (prefers-reduced-motion: reduce) {
+    .dmfl-psm[open] { animation: none; }
+    .dmfl-sm-content.opening { animation: none; }
+    .dmfl-sm-content.closing { animation: none; }
+    .dmfl-sm.opening { animation: none; }
+    .dmfl-sm.closing { animation: none; }
+  }
+
   `;
   console.log('Adding styles.');
   styleElement = GM_addStyle(style);
@@ -1603,6 +1827,97 @@ const Messages = {
 }
 
 
+const PhotoSharingModal = {
+  init() {
+    this.modal = $new("dialog", "dmfl-psm", `
+      <div class="dmfl-psm-header">
+          <h3>Share photo</h3>
+          <button class="dmfl-psm-close" title="Close">&times;</button>
+      </div>
+
+      <div class="dmfl-psm-tabs">
+          ${["Short", "Main", "Embed", "BBCode", "Markdown"].map((name, i) =>
+              `<button class="dmfl-psm-tab${i === 0 ? " active" : ""}"
+                       data-tab="${name.toLowerCase()}">${name}</button>`
+          ).join("")}
+      </div>
+
+      <select class="dmfl-psm-size" hidden></select>
+
+      <textarea class="dmfl-psm-code" readonly spellcheck="false"></textarea>
+      <p class="dmfl-psm-hint">Click the field to copy.</p>
+      <div class="dmfl-psm-status"></div>`);
+    document.body.appendChild(this.modal);
+    this.field = $(".dmfl-psm-code", this.modal);
+    this.status = $(".dmfl-psm-status", this.modal);
+    this.sizeSelect = $(".dmfl-psm-size", this.modal);
+    this.sizeSelect.addEventListener("change", () => this.updateCode());
+    this.tabs = [...$$(".dmfl-psm-tab", this.modal)];
+    this.tabs.forEach(tab => {
+      tab.addEventListener("click", () => this.selectTab(tab));
+    });
+    this.field.addEventListener("click", () => {
+      GM_setClipboard(this.field.value, "text", () => {
+        if (this.modal.open) {
+          this.field.select();
+          this.status.textContent = "Copied to clipboard!";
+        }
+      });
+    });
+    $(".dmfl-psm-close", this.modal).addEventListener("click", () => {
+      this.modal.close();
+    });
+    this.modal.addEventListener("close", () => {
+      this.status.textContent = "";
+    });
+  },
+  selectTab(tab) {
+    this.activeTab = tab.dataset.tab;
+    this.tabs.forEach(t => t.classList.toggle("active", t === tab));
+    this.sizeSelect.hidden = /^(short|main)$/.test(this.activeTab);
+    this.updateCode();
+  },
+  updateCode() {
+    if (this.activeTab === "short") {
+      this.field.value = this.data.shortURL;
+    } else if (this.activeTab === "main") {
+      this.field.value = this.data.photoPageURL;
+    } else {
+      const itemInfo = this.data.shareSizes[this.sizeSelect.value];
+      this.field.value = itemInfo ? this.getSnippets(itemInfo)[this.activeTab] : "";
+    }
+    this.status.textContent = "";
+  },
+  getSnippets(itemInfo) {
+    const {shortURL, photoPageURL, urlNoSearchParams: imageURL, authorPageURL, authorName, photoTitle, item: {width, height}} = itemInfo;
+    return {
+      embed: `<a data-flickr-embed="true" href="${photoPageURL}" title="${photoTitle}"><img src="${imageURL}" width="${width}" height="${height}" alt="${photoTitle}"/></a><script async src="//embedr.flickr.com/assets/client-code.js" charset="utf-8"></script>`,
+      bbcode: `[url=${shortURL}][img]${imageURL}[/img][/url][url=${shortURL}]${photoTitle}[/url] by [url=${authorPageURL}]${authorName}[/url], on Flickr`,
+      markdown: `[![${photoTitle}](${imageURL})](${shortURL} "${photoTitle}")[${photoTitle}](${shortURL}) by [${authorName}](${authorPageURL}), on Flickr`
+    };
+  },
+  show(data) {
+    this.sizeSelect.innerHTML = '';
+    data.shareSizes = data.sizes.filter(o => !/^[of\?]$/.test(o.item.key));
+    if (!data.shareSizes.length) {
+      Messages.show('Could not build valid photo share sizes list.', 3000);
+      return;
+    }
+    data.initialShareSize = /^[of\?]$/.test(data.item.key) ? data.shareSizes[0] : data;
+    data.shareSizes.forEach((size, i) => {
+      const option = $new("option");
+      option.value = i;
+      option.textContent = size.label;
+      this.sizeSelect.append(option);
+    });
+    this.sizeSelect.value = data.shareSizes.indexOf(data.initialShareSize);
+    this.data = data;
+    this.selectTab(this.tabs[0]);
+    this.modal.showModal();
+  }
+}
+
+
 const SettingsModal = {
   init() {
     this.onResize = () => this.dropdown?.updatePos();
@@ -1634,7 +1949,7 @@ const SettingsModal = {
       node: this.dummyTarget,
       photoId: 30891517230,
       photoPageURL: 'https://flickr.com/photos/giftsoftheuniverse/30891517230/',
-      author: 'giftsoftheuniverse',
+      authorId: 'giftsoftheuniverse',
     });
     this.dropdown.container.classList.add('dmfl-sm-mode');
     this.dropdown.button.classList.add('dmfl-sm-mode', 'dmfl-thumbnail');
@@ -1959,7 +2274,7 @@ const PreviewMode = {
 
     if (o.PREVIEW_MODE_EXIT_ON_MOUSE_EVENT) {
       this.bg.addEventListener(o.PREVIEW_MODE_EXIT_ON_MOUSE_EVENT, (e) => {
-        if (/dmfl-(svg-pm-pc-|pv-controls)/.test(e.target.getAttribute('class'))) return;
+        if (e.target.closest('[class*="dmfl-pv-controls"],[class*="dmfl-pv-photo-info-wrapper"]')) return;
         this.clear({ reason: 'requested by user' });
       });
     }
@@ -1978,6 +2293,22 @@ const PreviewMode = {
         GM_openInTab(el.href, false);
         e.preventDefault();
         e.stopPropagation();
+      }
+      this.photoInfoWrapper.appendChild(el);
+    }
+
+    if (o.PREVIEW_MODE_SHOW_AUTHOR_INFO && data.authorName) {
+      let n = data.authorName;
+      n = n.length > 50 ? `${[...n].slice(0, 50).join("")}...` : n;
+      const el = $new('a', 'dmfl-pv-author-info');
+      el.text = `Author: ${n}`;
+      if (data.authorPageURL) {
+        el.setAttribute('href', data.authorPageURL);
+        el.onclick = (e) => {
+          GM_openInTab(el.href, false);
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }
       this.photoInfoWrapper.appendChild(el);
     }
@@ -2028,6 +2359,20 @@ const PreviewMode = {
         if (this.data.extension)
           el.textContent += ` [${this.data.extension}]`;
         this.photoInfoWrapper.insertBefore(el, this.photoInfoWrapper.firstElementChild);
+      }
+      if (o.PREVIEW_MODE_ENABLE_SHARE_BUTTON > 0) {
+        const el = $new('span', 'dmfl-pv-share-button');
+        el.textContent = 'Share';
+        if (o.PREVIEW_MODE_ENABLE_SHARE_BUTTON === 2
+            || (o.PREVIEW_MODE_ENABLE_SHARE_BUTTON === 1 && this.data.canShare === true)) {
+          el.onclick = () => {
+            PhotoSharingModal.show(this.data);
+          };
+        } else {
+          el.classList.add('disabled');
+          el.title = 'The author does not allow sharing.';
+        }
+        this.photoInfoWrapper.append(el);
       }
       if (o.PREVIEW_MODE_SCROLL_TO_ZOOM) {
         img.addEventListener('wheel', (e) => {
@@ -2639,7 +2984,7 @@ async function populate(dropdown) {
    * Also, see note at the top of the file.
    */
 
-  const {author, photoId, photoPageURL} = dropdown.target;
+  const {authorId, photoId, photoPageURL} = dropdown.target;
 
   let info = cache[photoId];
   if (info) {
@@ -2658,6 +3003,17 @@ async function populate(dropdown) {
       page.YUIready = true;
       const license = getOr(res?.getValue?.('license'), reg?.license);
       info.licenseInfo = LICENSE_INFO.find(item => item.value == license);
+      const owner = res?.getValue?.('owner');
+      const ownerReg = reg?.owner?.registry?._data;
+      let ownerRegInfo;
+      if (ownerReg && authorId) {
+        ownerRegInfo = ownerReg[authorId] || Object.values(ownerReg).find(v => v.pathAlias === authorId || v.username === authorId);
+      }
+      info.authorName = owner?.getValue('displayname') || ownerRegInfo?.username;
+      info.authorPageURL = owner?.getValue('url');
+      info.photoTitle = getOr(res?.getValue?.('title'), reg?.title);
+      info.photoId = getOr(res?.getValue?.('id'), reg?.id);
+      info.canShare = getOr(res?.getValue?.('engagement')?.getValue('canShare'), reg?.engagement?.registry?._data?.[photoId]?.canShare);
       console.debug(`${photoId} : Got info from app`);
     } catch(e) {
       page.YUIready = false;
@@ -2693,8 +3049,15 @@ async function populate(dropdown) {
           throw response;
         }
         info.descendingSizes = JSON.parse(ds);
+        const doc = new DOMParser().parseFromString(responseText, "text/html");
+        const ownerAnchor = $('.photo-page-sidebar-view .attribution-info a.owner-name', doc);
         const license = responseText.match(/"license":(\d+)/)?.[1];
         info.licenseInfo = LICENSE_INFO.find(item => item.value == license);
+        info.authorName = ownerAnchor?.text.trim().replace(/\s+/g, ' ');
+        info.authorPageURL = ownerAnchor?.href || responseText.match(/"@id":\s*"(https?:\/\/(www\.)?flickr\.com\/photos\/\w+)",/)?.[1];
+        info.photoTitle = $('.photo-page-sidebar-view .photo-title', doc)?.textContent.trim().replace(/\s+/g, ' ') || responseText.match(/"title":"(.+?)",/)?.[1];
+        info.photoId = responseText.match(/"photoId":"(\d+)",/)?.[1];
+        info.canShare = responseText.match(/"canShare":(true|false)/)?.[1];
         console.debug(`${photoId} : Got info from xhr`);
       }).catch(error => {
         console.debug(`${photoId} : Error during xhr:`, error);
@@ -2733,6 +3096,23 @@ async function populate(dropdown) {
   if (o.PHOTO_SIZES_SORTING_ORDER === "Ascending")
     info.descendingSizes.reverse();
 
+  if (!info.authorPageURL) {
+    info.authorPageURL = authorId ? `/photos/${authorId}/` : '/';
+  } else if (!info.authorPageURL.endsWith('/')) {
+    info.authorPageURL += '/';
+  }
+  info.authorName = getOr(info.authorName, authorId, 'Unknown');
+  info.authorPageURL = getOr(makeURL(info.authorPageURL)?.href, location.origin);
+  info.photoTitle = getOr(info.photoTitle, 'Untitled');
+  if (typeof info.canShare !== 'boolean') {
+    info.canShare = (info.canShare === 'true' ? true : info.canShare === 'false' ? false : false);
+  }
+  if (!info.photoId)
+    info.photoId = photoId;
+  if (!info.shortURL && !isNaN(Number(info.photoId)))
+    info.shortURL = 'https://flic.kr/p/' + flickrShortId(info.photoId);
+
+
   const sizes = [];
   for (const item of info.descendingSizes) {
     if (o.PHOTO_SIZES_EXCLUDE_KEYS_SET?.has(item.key))
@@ -2745,6 +3125,7 @@ async function populate(dropdown) {
       console.debug("Invalid descendingSizes item:", item);
       continue;
     }
+    const urlNoSearchParams = urlObj.origin + urlObj.pathname;
     url = urlObj.href; // Save original href before we modify urlObj
     const filename = getFilename(urlObj);
     const extension = filename.includes('.') ? filename.split('.').pop() : null;
@@ -2752,8 +3133,9 @@ async function populate(dropdown) {
     const url_d = (urlObj.pathname = path.replace(/(\.[a-z]+)$/i, '_d$1'), urlObj.href);
     const entry = $new('div', 'dmfl-dd-entry');
     const anchor = $new('a', 'dmfl-dd-entry-anchor');
+    const label = ((item.width && item.height) ? `${item.width} x ${item.height}` : 'Unknown dimensions') + ` (${item.key})`;
     anchor.setAttribute('href', o.PREPEND_AUTHOR_ID ? url : url_d);
-    anchor.textContent = ((item.width && item.height) ? `${item.width} x ${item.height}` : 'Unknown dimensions') + ` (${item.key})`;
+    anchor.textContent = label;
     if (item.key == '?' && info.message) {
       anchor.setAttribute('title', `All sizes not available ${info.message}`);
     }
@@ -2767,7 +3149,7 @@ async function populate(dropdown) {
       anchor.setAttribute('title', "Flickr might serve an image with inferior resolution " +
                           "instead of the original if you are not logged in.");
     }
-    const name = o.PREPEND_AUTHOR_ID && author ? `${author}_-_${filename}` : filename;
+    const name = o.PREPEND_AUTHOR_ID && authorId ? `${authorId}_-_${filename}` : filename;
     anchor.addEventListener('click', (event) => {
       console.debug(`Saving image as: '${name}'`);
       if (!o.PREPEND_AUTHOR_ID) return;
@@ -2778,8 +3160,14 @@ async function populate(dropdown) {
     const previewButton = $new('div', 'dmfl-dd-entry-pv');
     previewButton.textContent = '\u00a0\u229e\u00a0';
     const itemInfo = {
-      item, urlObj, url, url_d, name, extension,
+      sizes, item, urlObj, url, url_d, urlNoSearchParams, label, name, extension, photoPageURL,
+      photoId: info.photoId || photoId,
+      authorName: info.authorName,
+      authorPageURL: info.authorPageURL,
+      photoTitle: info.photoTitle,
+      canShare: info.canShare,
       licenseInfo: info.licenseInfo,
+      shortURL: info.shortURL
     };
     previewButton.onclick = () => PreviewMode.enter(itemInfo);
     sizes.push(itemInfo);
@@ -2800,6 +3188,7 @@ const onKeyDown = async (e) => {
   if (!(PreviewMode.active || (dropdown = Dropdown.active))
       || !o.KEYBINDINGS[e.key]
       || (SettingsModal.shown && !PreviewMode.active)
+      || PhotoSharingModal.modal?.open
       || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.nodeName))
     return;
 
@@ -3026,7 +3415,7 @@ function checkBody() {
     }
 
     const components = data.photoPageURL.split('/');
-    data.author = components[4];
+    data.authorId = components[4];
     data.photoId = data.isImage && !data.isMainPhoto
       ? node.src.split('/').filter(Boolean).pop()?.split('_')[0]
       : components[5];
@@ -3090,6 +3479,7 @@ function checkBody() {
   Messages.init();
   PreviewMode.init();
   SettingsModal.init();
+  PhotoSharingModal.init();
   GM_registerMenuCommand('Settings', SettingsModal.show.bind(SettingsModal));
 
   document.body.append(startupLoader, overlay);
